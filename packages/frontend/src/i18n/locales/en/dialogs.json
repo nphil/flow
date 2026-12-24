@@ -13,6 +13,20 @@
     "descriptionUpdateScript": "Update this script in Home Assistant",
     "nameLabelScript": "Script Name"
   },
+  "saveCheck": {
+    "title": "This save would change more than you edited",
+    "startsTogether": "Nothing leads to these steps, so they would all start at the same time: {{names}}.",
+    "drawsDifferently": "Flow cannot store these lines the way you drew them. Opened again, some steps would be connected differently, or it would not open at all.",
+    "becomesLoop": "Your lines no longer fit into normal steps, so Flow would store all steps as one large loop. That runs the same, but it is hard to read or change anywhere else.",
+    "changes": "Flow cannot keep all of it as it is stored in Home Assistant. A save would write some parts differently.",
+    "details": "What would change",
+    "lostNames": "These names would be lost: {{names}}.",
+    "lostNotes_one": "{{count}} note would be lost.",
+    "lostNotes_other": "{{count}} notes would be lost.",
+    "advice": "Cancel and change the lines, or save it as a copy first.",
+    "saveAnyway": "Save anyway",
+    "opened": "Flow cannot keep all of this as it is stored in Home Assistant. Have a look around, but a save would change more than you edit."
+  },
   "import": {
     "title": "Open Automation",
     "description": "Select an automation from Home Assistant to edit",

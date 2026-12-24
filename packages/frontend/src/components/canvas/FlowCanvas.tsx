@@ -26,6 +26,7 @@ import { useTranslation } from 'react-i18next';
 import { cloneNodesIntoCanvas } from '@/components/actions/clipboardHelpers';
 import { BlueprintCard } from '@/components/canvas/BlueprintCard';
 import { CanvasContextMenu } from '@/components/canvas/CanvasContextMenu';
+import { OpenedNotice } from '@/components/canvas/OpenedNotice';
 import { QuickAddMenu, type QuickAddPosition } from '@/components/canvas/QuickAddMenu';
 import { DeletableEdge } from '@/components/edges';
 import {
@@ -617,6 +618,7 @@ export function FlowCanvas() {
         )}
       </ReactFlow>
 
+      <OpenedNotice />
       {blueprint && (
         <BlueprintCard blueprint={blueprint} flowKind={flowKind} flowId={automationId} />
       )}

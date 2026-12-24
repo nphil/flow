@@ -1,6 +1,7 @@
 import { AlertTriangle, Check, Copy, Loader2, Save } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { SaveCheckNotice } from '@/components/panels/SaveCheckNotice';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -15,6 +16,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useHass } from '@/contexts/HassContext';
 import { FLOW_TEXT } from '@/lib/flow-kind-text';
 import { getHomeAssistantAPI } from '@/lib/ha-api';
+import { checkSave } from '@/lib/save-check';
 import { useFlowStore } from '@/store/flow-store';
 
 interface FlowSaveDialogProps {
@@ -46,6 +48,12 @@ export function FlowSaveDialog({ isOpen, onClose, onSaved }: FlowSaveDialogProps
   const [suggestedName, setSuggestedName] = useState<string | null>(null);
 
   const isUpdate = !!automationId;
+  // The steps cannot change while the dialog is open, so one check per opening is enough.
+  const saveCheck = useMemo(() => {
+    if (!isOpen) return null;
+    const state = useFlowStore.getState();
+    return checkSave(state.toFlowGraph(), state.opened);
+  }, [isOpen]);
 
   // Sync local description with store when dialog opens
   useEffect(() => {
@@ -165,7 +173,7 @@ export function FlowSaveDialog({ isOpen, onClose, onSaved }: FlowSaveDialogProps
   return (
     <Dialog open={isOpen} onOpenChange={handleClose}>
       <DialogContent className="max-h-[90vh] max-w-md overflow-y-auto border-flow-border bg-flow-panel text-flow-text shadow-flow-modal">
-        <DialogHeader>
+        <DialogHeader className="text-left">
           <DialogTitle className="flex items-center gap-2 text-flow-text">
             <Save className="h-5 w-5" />
             {isUpdate ? t(text.saveTitleUpdate) : t(text.saveTitle)}
@@ -226,6 +234,8 @@ export function FlowSaveDialog({ isOpen, onClose, onSaved }: FlowSaveDialogProps
             />
           </div>
 
+          {saveCheck && <SaveCheckNotice check={saveCheck} />}
+
           {error && (
             <div className="flex items-start gap-2 rounded-flow-control border border-[var(--danger)] p-2.5 font-mono text-[var(--danger)] text-xs">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -233,7 +243,7 @@ export function FlowSaveDialog({ isOpen, onClose, onSaved }: FlowSaveDialogProps
             </div>
           )}
 
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2 max-sm:[&>button]:grow">
             <Button
               variant="ghost"
               onClick={handleClose}
@@ -258,9 +268,14 @@ export function FlowSaveDialog({ isOpen, onClose, onSaved }: FlowSaveDialogProps
               </Button>
             )}
             <Button
+              variant={saveCheck ? 'outline' : 'default'}
               onClick={handleSave}
               disabled={isSaving || !flowName.trim()}
-              className="bg-flow-accent text-flow-on-accent hover:bg-flow-accent-hover"
+              className={
+                saveCheck
+                  ? 'border-[var(--warn)] text-[var(--warn)] hover:bg-flow-elevated'
+                  : 'bg-flow-accent text-flow-on-accent hover:bg-flow-accent-hover'
+              }
             >
               {isSaving ? (
                 <>
@@ -269,8 +284,14 @@ export function FlowSaveDialog({ isOpen, onClose, onSaved }: FlowSaveDialogProps
                 </>
               ) : (
                 <>
-                  <Check className="mr-2 h-4 w-4" />
-                  {isUpdate ? t('buttons.update') : t('buttons.save')}
+                  {saveCheck ? (
+                    <AlertTriangle className="mr-2 h-4 w-4" />
+                  ) : (
+                    <Check className="mr-2 h-4 w-4" />
+                  )}
+                  {saveCheck
+                    ? t('dialogs:saveCheck.saveAnyway')
+                    : t(isUpdate ? 'buttons.update' : 'buttons.save')}
                 </>
               )}
             </Button>

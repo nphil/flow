@@ -62,6 +62,7 @@ Flow is architected with strict engineering principles to ensure your home remai
 - **Script Responses:** Full support for `call_service` responses. Call a script, capture its output, and use it in subsequent nodes via native Jinja templates.
 - **Scripts:** The **Scripts** tab next to Automations opens any Home Assistant script on the same canvas. A script has no trigger, so its first step is where it starts; its fields, icon, mode and variables are kept, and **Run** starts it. Scripts open and save back with the same steps, just like automations.
 - **Blueprint-based automations and scripts, read-only:** One made from a blueprint has no steps of its own (Home Assistant builds them), so Flow shows which blueprint and which inputs it uses, says it is read-only, and never writes it back changed. Edit its inputs in Home Assistant.
+- **A save changes only what you changed:** Flow reads every save back before it writes it. If your lines no longer fit into normal steps, if steps in a script lost the line that leads to them, or if the automation holds something Flow cannot keep, the save dialog says so in plain words and the button turns into **Save anyway**. Flow also tells you when you open an automation it cannot keep completely.
 - **Set Variables Node:** Create and update flow-scoped variables dynamically within your automation logic.
 - **Entity Intelligence:** Full autocomplete and state-awareness via the native HASS WebSocket API.
 - **Visual Import:** Load any native automation and see it mapped instantly to nodes.
@@ -173,9 +174,9 @@ Your house keeps running. Because Flow stores everything as native YAML, your au
 
 Flow uses an **Optimized Compilation** strategy.
 
-- For **Linear flows**, it generates standard YAML sequences.
-- For **Complex flows** (with loops or jumps), it generates a **Native State Machine**.
-  Both are 100% compliant with Home Assistant; Flow simply chooses the best structure for the job.
+- It writes your flow as **normal steps** (`if`, `choose`, `repeat`, `parallel`) whenever they can say what your lines say.
+- Only when they cannot (for example a line that jumps into the middle of another branch) it generates a **Native State Machine**, one large loop that runs the same but is hard to read outside Flow. Flow warns you before it saves an automation that way.
+  Both are 100% compliant with Home Assistant.
 
 ### Is this safe to use for "mission-critical" automations?
 

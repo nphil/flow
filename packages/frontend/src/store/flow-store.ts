@@ -7,7 +7,7 @@ import type {
   FlowNode,
   NodeValidationError,
 } from '@flow/shared';
-import { validateNodeData } from '@flow/shared';
+import { isStepWithoutService, validateNodeData } from '@flow/shared';
 import type { TracePathMap } from '@flow/transpiler';
 import { applyHeuristicLayout, FlowTranspiler, resolveTracePath } from '@flow/transpiler';
 import {
@@ -27,6 +27,7 @@ import { persist } from 'zustand/middleware';
 import { shallow } from 'zustand/shallow';
 import type { FlowTrace, HomeAssistantAPI, TraceStep } from '@/lib/ha-api';
 import { getHomeAssistantAPI } from '@/lib/ha-api';
+import { checkOpened, type OpenedState } from '@/lib/save-check';
 import { generateNodeId, generateUUID } from '@/lib/utils';
 import type { FlowConfig, HomeAssistant } from '@/types/hass';
 import { flowIndexedDBStorage } from '@/utils/indexeddb-storage';
@@ -195,6 +196,8 @@ export interface FlowState {
   lastSaved: Date | null;
   hasUnsavedChanges: boolean;
   originalSnapshot: string | null; // JSON snapshot of original state for comparison
+  /** How Flow stores the opened flow untouched; null for one that was not opened from HA. */
+  opened: OpenedState | null;
 
   // Simulation state
   isSimulating: boolean;
@@ -361,19 +364,6 @@ function normalizeNodeData(type: string, data: Record<string, unknown>): Record<
   return data;
 }
 
-/** An action node that is a real step even though it has no `service` (stop, event, repeat, device). */
-function isStepWithoutService(data: Record<string, unknown>): boolean {
-  const inner = data.data;
-  return (
-    'stop' in data ||
-    (typeof data.event === 'string' && data.event.trim() !== '') ||
-    data.repeat !== undefined ||
-    (typeof inner === 'object' &&
-      inner !== null &&
-      typeof (inner as Record<string, unknown>).device_id === 'string')
-  );
-}
-
 // NOTE: Upstream CAFE (#170) treated any two nodes sharing `data.id` as a
 // save-blocking error. That contradicts Home Assistant's own semantics:
 // multiple triggers may legitimately share an id (it groups them), and a
@@ -426,7 +416,11 @@ async function deriveTracePathMap(
  * a script needs a step and no trigger node, and a config made from a blueprint is never saved.
  * Reads `state.nodeErrors`, so callers validate all nodes first.
  */
-function buildFlowConfig(state: FlowState): { kind: FlowKind; config: FlowConfig } {
+function buildFlowConfig(state: FlowState): {
+  kind: FlowKind;
+  config: FlowConfig;
+  isLoop: boolean;
+} {
   if (state.blueprint) {
     throw new Error(
       'Cannot save: this was made from a blueprint and is read-only here. Edit the blueprint inputs in Home Assistant.'
@@ -462,7 +456,7 @@ function buildFlowConfig(state: FlowState): { kind: FlowKind; config: FlowConfig
         'Automation must have at least one trigger node. Please add a trigger from the node palette.'
       );
     }
-    if (!graph.nodes.some((n) => n.type === 'action')) {
+    if (graph.nodes.every((n) => n.type === 'trigger' || n.type === 'condition')) {
       throw new Error(
         'Automation must have at least one action node. Please add an action from the node palette.'
       );
@@ -480,7 +474,7 @@ function buildFlowConfig(state: FlowState): { kind: FlowKind; config: FlowConfig
   if (!result.success || !result.config) {
     throw new Error(`Failed to transpile flow to ${kind} config`);
   }
-  return { kind, config: result.config };
+  return { kind, config: result.config, isLoop: result.output?.strategy === 'state-machine' };
 }
 
 /**
@@ -496,7 +490,7 @@ async function persistFlow(
 
   try {
     useFlowStore.getState().validateAllNodes();
-    const { kind, config } = buildFlowConfig(useFlowStore.getState());
+    const { kind, config, isLoop } = buildFlowConfig(useFlowStore.getState());
     const flowId = await write(api, kind, config);
 
     useFlowStore.setState({
@@ -504,6 +498,8 @@ async function persistFlow(
       isSaving: false,
       lastSaved: new Date(),
       hasUnsavedChanges: false,
+      // What is stored now is what Flow wrote: nothing in it that Flow cannot keep.
+      opened: { changes: null, isLoop },
       // The saved YAML is what future traces will reference; re-derive
       // the path map from it so it tracks the just-saved structure.
       tracePathMap: await deriveTracePathMap(kind, config),
@@ -550,6 +546,7 @@ const initialState = {
   lastSaved: null,
   hasUnsavedChanges: false,
   originalSnapshot: null,
+  opened: null as OpenedState | null,
   isSimulating: false,
   activeNodeId: null,
   executionPath: [],
@@ -590,6 +587,7 @@ export type PersistedFlowState = Pick<
   | 'automationId'
   | 'lastSaved'
   | 'originalSnapshot'
+  | 'opened'
   | 'tracePathMap'
 >;
 
@@ -609,6 +607,7 @@ const persistSelector = (state: FlowState): PersistedFlowState => ({
   automationId: state.automationId,
   lastSaved: state.lastSaved,
   originalSnapshot: state.originalSnapshot,
+  opened: state.opened,
   tracePathMap: state.tracePathMap,
 });
 
@@ -998,9 +997,8 @@ export const useFlowStore = create<FlowState>()(
                 nodeData.trigger = 'state';
               }
 
-              // The default only fills a step that holds nothing at all. A stop, a fired event,
-              // a repeat block or a device action has no `service`, and giving it one writes a
-              // bogus `service: light.turn_on` next to its real content.
+              // The default only fills a step that holds nothing at all: a step that calls no
+              // service would get a bogus `service: light.turn_on` next to its real content.
               if (n.type === 'action' && !nodeData.service && !isStepWithoutService(nodeData)) {
                 console.warn(
                   `Flow: Action node ${n.id} missing service, adding default 'light.turn_on'`
@@ -1090,6 +1088,7 @@ export const useFlowStore = create<FlowState>()(
             hasUnsavedChanges: false,
             lastSaved: null,
             originalSnapshot,
+            opened: null,
             // Any previous automation's path map is stale for this graph;
             // callers that parsed YAML set the fresh one via setTracePathMap.
             tracePathMap: null,
@@ -1203,6 +1202,7 @@ export const useFlowStore = create<FlowState>()(
           const alias = typeof config?.alias === 'string' && config.alias ? config.alias : id;
           get().setFlowName(alias);
           get().setAutomationId(id);
+          if (config) set({ opened: checkOpened(get().toFlowGraph(), config) });
         },
 
         reset: (kind = 'automation') => {

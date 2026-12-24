@@ -34,6 +34,7 @@ haflow/
 - Home Assistant Integration (WebSocket API, entity/device/service registry)
 - Simulation & Trace Visualization
 - Property Editing Panels
+- Save check: a save must change only what the user changed. `FlowTranspiler.transpile()` reads its own result back (`matchesDrawing`), and `packages/frontend/src/lib/save-check.ts` decides what the canvas says when an automation is opened (`OpenedNotice`) and what the save dialog says before it writes (`SaveCheckNotice`). A change to the parser, a strategy or a node's stored data must keep `edits-saved-as-drawn.test.ts` (transpiler) and `save-corpus.test.ts` (frontend) green. How it works: `docs/ha-coverage-audit.md`, "Step structure"
 
 # Build System & Tooling
 
