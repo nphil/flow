@@ -61,6 +61,50 @@ describe('saving an automation keeps its root variables', () => {
   });
 });
 
+describe('unsaved changes', () => {
+  beforeEach(() => {
+    useFlowStore.getState().reset();
+  });
+
+  it('are gone after a save, stay after a failed one, and come back with the next edit', async () => {
+    const api = fakeApi({
+      alias: 'Porch light',
+      triggers: [{ trigger: 'sun', event: 'sunset' }],
+      actions: [{ action: 'light.turn_on', target: { entity_id: 'light.porch' } }],
+    });
+    const isDirty = () => useFlowStore.getState().isDirty();
+
+    await useFlowStore.getState().openFlowById('automation', '123');
+    expect(isDirty()).toBe(false);
+    useFlowStore.getState().setFlowDescription('Edited');
+    expect(isDirty()).toBe(true);
+
+    api.updateFlow.mockRejectedValueOnce(new Error('offline'));
+    await expect(useFlowStore.getState().updateFlow(hass)).rejects.toThrow('offline');
+    expect(isDirty()).toBe(true);
+
+    await useFlowStore.getState().updateFlow(hass);
+    expect(isDirty()).toBe(false);
+    useFlowStore.getState().setFlowDescription('Edited again');
+    expect(isDirty()).toBe(true);
+  });
+
+  it('are gone after a new automation is created', async () => {
+    fakeApi({
+      alias: 'Porch light',
+      triggers: [{ trigger: 'sun', event: 'sunset' }],
+      actions: [{ action: 'light.turn_on', target: { entity_id: 'light.porch' } }],
+    });
+    await useFlowStore.getState().openFlowById('automation', '123');
+    useFlowStore.getState().setAutomationId(null);
+    useFlowStore.getState().setFlowName('Porch light copy');
+
+    await useFlowStore.getState().saveFlow(hass);
+    expect(useFlowStore.getState().automationId).toBe('new_key');
+    expect(useFlowStore.getState().isDirty()).toBe(false);
+  });
+});
+
 describe('scripts', () => {
   beforeEach(() => {
     useFlowStore.getState().reset();

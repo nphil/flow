@@ -195,7 +195,7 @@ export interface FlowState {
   isSaving: boolean;
   lastSaved: Date | null;
   hasUnsavedChanges: boolean;
-  originalSnapshot: string | null; // JSON snapshot of original state for comparison
+  originalSnapshot: string | null; // Content when last opened or saved, see `snapshotOf`
   /** How Flow stores the opened flow untouched; null for one that was not opened from HA. */
   opened: OpenedState | null;
 
@@ -477,6 +477,30 @@ function buildFlowConfig(state: FlowState): {
   return { kind, config: result.config, isLoop: result.output?.strategy === 'state-machine' };
 }
 
+/** What a user can change in a flow, as text: `isDirty` compares it with the last open or save. */
+function snapshotOf(
+  flow: Pick<FlowState, 'flowName' | 'flowDescription' | 'flowMetadata' | 'nodes' | 'edges'>
+): string {
+  return JSON.stringify({
+    flowName: flow.flowName,
+    flowDescription: flow.flowDescription,
+    flowMetadata: flow.flowMetadata,
+    nodes: flow.nodes.map((n) => ({
+      id: n.id,
+      type: n.type,
+      position: n.position,
+      data: n.data,
+    })),
+    edges: flow.edges.map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      sourceHandle: e.sourceHandle,
+      targetHandle: e.targetHandle,
+    })),
+  });
+}
+
 /**
  * Saves the open flow: builds its config, hands it to `write` (create or update) and records the
  * result on the store. `write` returns the id the item is stored under.
@@ -491,6 +515,7 @@ async function persistFlow(
   try {
     useFlowStore.getState().validateAllNodes();
     const { kind, config, isLoop } = buildFlowConfig(useFlowStore.getState());
+    const originalSnapshot = snapshotOf(useFlowStore.getState());
     const flowId = await write(api, kind, config);
 
     useFlowStore.setState({
@@ -498,6 +523,7 @@ async function persistFlow(
       isSaving: false,
       lastSaved: new Date(),
       hasUnsavedChanges: false,
+      originalSnapshot,
       // What is stored now is what Flow wrote: nothing in it that Flow cannot keep.
       opened: { changes: null, isLoop },
       // The saved YAML is what future traces will reference; re-derive
@@ -825,26 +851,7 @@ export const useFlowStore = create<FlowState>()(
             // No original snapshot means it's a new flow - check if there are any nodes
             return state.nodes.length > 0;
           }
-          // Create current snapshot and compare
-          const currentSnapshot = JSON.stringify({
-            flowName: state.flowName,
-            flowDescription: state.flowDescription,
-            flowMetadata: state.flowMetadata,
-            nodes: state.nodes.map((n) => ({
-              id: n.id,
-              type: n.type,
-              position: n.position,
-              data: n.data,
-            })),
-            edges: state.edges.map((e) => ({
-              id: e.id,
-              source: e.source,
-              target: e.target,
-              sourceHandle: e.sourceHandle,
-              targetHandle: e.targetHandle,
-            })),
-          });
-          return currentSnapshot !== state.originalSnapshot;
+          return snapshotOf(state) !== state.originalSnapshot;
         },
         // `isDirty` is the canonical selector per the FlowShell/FlowParity
         // contract; kept as a delegate rather than folding `hasRealChanges`
@@ -1052,42 +1059,26 @@ export const useFlowStore = create<FlowState>()(
             ...defaultFlowMetadata,
             ...graph.metadata,
           };
-          // Create snapshot for comparison
-          const originalSnapshot = JSON.stringify({
+          const content = {
             flowName: graph.name,
             flowDescription: graph.description || '',
             flowMetadata: importedMetadata,
-            nodes: nodes.map((n) => ({
-              id: n.id,
-              type: n.type,
-              position: n.position,
-              data: n.data,
-            })),
-            edges: edges.map((e) => ({
-              id: e.id,
-              source: e.source,
-              target: e.target,
-              sourceHandle: e.sourceHandle,
-              targetHandle: e.targetHandle,
-            })),
-          });
+            nodes,
+            edges,
+          };
           set({
+            ...content,
             flowId: graph.id,
             flowKind: graph.kind ?? 'automation',
             blueprint: graph.blueprint ?? null,
-            flowName: graph.name,
-            flowDescription: graph.description || '',
-            flowMetadata: importedMetadata,
             userVariables: graph.userVariables,
             userTriggerVariables: graph.userTriggerVariables,
-            nodes,
-            edges,
             selectedNodeId: null,
             // Reset save state when importing
             automationId: null,
             hasUnsavedChanges: false,
             lastSaved: null,
-            originalSnapshot,
+            originalSnapshot: snapshotOf(content),
             opened: null,
             // Any previous automation's path map is stale for this graph;
             // callers that parsed YAML set the fresh one via setTracePathMap.
