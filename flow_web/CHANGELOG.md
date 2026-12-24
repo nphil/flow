@@ -1,3 +1,16 @@
+## 1.4.2
+
+- **Flow now warns before a save changes more than you changed.** It reads every save back first. If your lines no longer fit into normal steps, if steps in a script lost the line that leads to them, or if the automation holds something Flow cannot keep, the save dialog says so in plain words and the button turns into **Save anyway**. Opening an automation that Flow cannot keep completely shows a notice too.
+- Fix: adding a step on a "False" line could switch off the conditions that came after it, so the automation's steps ran when they should not have. The new step now goes where the line is.
+- Fix: several ifs on trigger ids in a row (one trigger draws only its own lines) are saved as written instead of being pulled into each other.
+- Fix: a step added, moved or removed on the canvas is saved as normal steps in far more cases; the state machine is only written when no normal steps say the same.
+- Fix: the name of the second and later condition in a row is kept when you change it.
+- Fix: automations with a step that Flow keeps as written, or with several event types in one wait, can be saved again.
+- Fix: a State condition or trigger on several entities or states shows all of them as chips instead of an empty field, and a Time condition shows the sensor it takes its time from.
+- Fix: `continue_on_error` on an if, choose, repeat or parallel block, and a template as `enabled` on a plain step, are no longer dropped by a save.
+- Fix: dialogs open in the middle of the screen again (they sat in the lower right corner and were cut off on a phone).
+- Error messages name the step by its title instead of an internal id.
+
 ## 1.4.1
 
 - Home Assistant 2026.11 compatibility. The assistant/MCP tools ("Flow Automations") failed to load on 2026.11 because Home Assistant moved the automation code around; they now load on both 2026.10 and 2026.11, return the new tool result type and say who provides them and whether they only read or also change things.
