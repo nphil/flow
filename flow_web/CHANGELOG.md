@@ -1,3 +1,7 @@
+## 1.4.4
+
+- Fix: after a save, Flow kept showing "Unsaved changes" and asked to save again before opening another automation.
+
 ## 1.4.3
 
 - Fix: after an update, browsers and phones could keep showing the previous version of Flow for days. The page is now asked for again every time it is opened.
