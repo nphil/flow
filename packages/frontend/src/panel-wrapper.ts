@@ -71,7 +71,9 @@ class FlowPanelWrapper extends HTMLElement {
 
     // Create iframe pointing to the app
     this.iframe = document.createElement('iframe');
-    this.iframe.src = '/flow-static/index.html';
+    // Home Assistant serves the page without cache headers, so a browser may keep an old one for
+    // days after an update. The files it loads carry a hash in their name and can stay cached.
+    this.iframe.src = `/flow-static/index.html?v=${Date.now()}`;
     this.iframe.style.width = '100%';
     this.iframe.style.height = '100%';
     this.iframe.style.border = 'none';
