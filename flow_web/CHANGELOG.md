@@ -1,3 +1,7 @@
+## 1.4.3
+
+- Fix: after an update, browsers and phones could keep showing the previous version of Flow for days. The page is now asked for again every time it is opened.
+
 ## 1.4.2
 
 - **Flow now warns before a save changes more than you changed.** It reads every save back first. If your lines no longer fit into normal steps, if steps in a script lost the line that leads to them, or if the automation holds something Flow cannot keep, the save dialog says so in plain words and the button turns into **Save anyway**. Opening an automation that Flow cannot keep completely shows a notice too.
