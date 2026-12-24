@@ -192,17 +192,18 @@ export function DynamicFieldRenderer({
   const stringValue = typeof value === 'string' ? value : String(value ?? '');
   const numberValue = typeof value === 'number' ? value : Number(value) || undefined;
   const booleanValue = typeof value === 'boolean' ? value : Boolean(value);
+  // A field that already holds a list is edited as a list, also where one value is the usual case.
+  const isMultiple =
+    ('multiple' in field && field.multiple === true) ||
+    selectorConfig.multiple === true ||
+    Array.isArray(value);
 
   // Render based on selector type. A flat switch over every HA selector type is the clearest
   // shape for this dispatch — splitting it into per-case functions would only scatter it.
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: exhaustive selector dispatch
   const renderField = () => {
     switch (selectorType) {
       // Text input
       case 'text': {
-        // Check if this field supports multiple values
-        const isMultiple = 'multiple' in field && field.multiple;
-
         if (isMultiple) {
           // Coerce value to an array, handling both strings and existing arrays
           const values = Array.isArray(value)
@@ -279,10 +280,7 @@ export function DynamicFieldRenderer({
           options = selectorConfig.options as Array<{ value: string; label: string }>;
         }
 
-        const multiple =
-          ('multiple' in field && field.multiple) || selectorConfig.multiple === true;
-
-        if (multiple) {
+        if (isMultiple) {
           // Multi-select dropdown with checkboxes
           const values = Array.isArray(value)
             ? (value as string[])
@@ -352,10 +350,6 @@ export function DynamicFieldRenderer({
 
       // Entity picker
       case 'entity': {
-        // Check for multiple entities support from both static and dynamic configs
-        const isMultiple =
-          ('multiple' in field && field.multiple) || selectorConfig.multiple === true;
-
         if (isMultiple) {
           // Coerce value to an array, handling both strings and existing arrays
           const values = Array.isArray(value)
@@ -398,9 +392,6 @@ export function DynamicFieldRenderer({
 
       // Device picker
       case 'device': {
-        const isMultiple =
-          ('multiple' in field && field.multiple) || selectorConfig.multiple === true;
-
         if (isMultiple) {
           const values = Array.isArray(value)
             ? value
@@ -428,9 +419,6 @@ export function DynamicFieldRenderer({
 
       // Area picker
       case 'area': {
-        const isMultiple =
-          ('multiple' in field && field.multiple) || selectorConfig.multiple === true;
-
         if (isMultiple) {
           const values = Array.isArray(value)
             ? value
@@ -490,8 +478,33 @@ export function DynamicFieldRenderer({
           />
         );
 
-      // Time input
+      // Time input: a clock time, or the helper or sensor the time is read from
       case 'time':
+        if (stringValue.includes('.')) {
+          return (
+            <div className="flex items-center gap-1.5">
+              <EntityPicker
+                value={stringValue}
+                onChange={onChange}
+                entities={entities}
+                domainFilter={['input_datetime', 'sensor', 'time']}
+                className="flex-1"
+              />
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                onClick={() => onChange('')}
+                aria-label={t('dynamicField.useClockTime')}
+                title={t('dynamicField.useClockTime')}
+                className="shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          );
+        }
+
         return (
           <Input
             type="time"

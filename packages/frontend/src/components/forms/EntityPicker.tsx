@@ -408,10 +408,11 @@ export function EntityPicker({
                   entityId={selected.entity_id}
                   className="h-3.5 w-3.5 shrink-0 text-flow-text-muted"
                 />
-                <span className="min-w-0 flex-1 truncate text-flow-text">
+                {/* The name keeps its width up to the whole row; in a narrow panel the id gives way. */}
+                <span className="max-w-[calc(100%-1.875rem)] shrink-0 truncate text-flow-text">
                   {entityDisplayName(hass, selected)}
                 </span>
-                <span className="min-w-0 shrink truncate text-flow-text-muted text-xs">
+                <span className="ml-auto min-w-0 truncate text-flow-text-muted text-xs">
                   {[selected.entity_id, getAreaNameForEntity(selected.entity_id)]
                     .filter(Boolean)
                     .join(' · ')}

@@ -131,7 +131,8 @@
     "selectEntity": "选择实体...",
     "selectZone": "选择区域...",
     "formatHMS": "格式: HH:MM:SS",
-    "enterValue": "输入 {{name}}..."
+    "enterValue": "输入 {{name}}...",
+    "useClockTime": "使用固定时间"
   },
   "deviceSelector": {
     "enterId": "手动输入设备ID",

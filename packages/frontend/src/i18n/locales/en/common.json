@@ -137,7 +137,8 @@
     "selectEntity": "Select entity...",
     "selectZone": "Select zone...",
     "formatHMS": "Format: HH:MM:SS",
-    "enterValue": "Enter {{name}}..."
+    "enterValue": "Enter {{name}}...",
+    "useClockTime": "Use a fixed time"
   },
   "automationSettings": {
     "title": "Automation Settings",

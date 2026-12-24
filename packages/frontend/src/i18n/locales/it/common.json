@@ -131,7 +131,8 @@
     "selectEntity": "Seleziona entità...",
     "selectZone": "Seleziona zona...",
     "formatHMS": "Formato: HH:MM:SS",
-    "enterValue": "Inserisci {{name}}..."
+    "enterValue": "Inserisci {{name}}...",
+    "useClockTime": "Usa un orario fisso"
   },
   "deviceSelector": {
     "enterId": "Inserisci ID dispositivo manualmente",

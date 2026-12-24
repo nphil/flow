@@ -15,13 +15,14 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { DynamicFieldRenderer } from '@/components/ui/DynamicFieldRenderer';
+import { IdList } from '@/components/ui/IdList';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { getTriggerFields } from '@/config/triggerFields';
 import { useHass } from '@/contexts/HassContext';
 import { useNodeErrors } from '@/hooks/useNodeErrors';
 import { cn } from '@/lib/utils';
 import type { HassEntity } from '@/types/hass';
-import { getNodeDataString } from '@/utils/nodeData';
+import { getNodeData, getNodeDataString } from '@/utils/nodeData';
 
 /**
  * Common states per domain that HA entities can have.
@@ -178,6 +179,36 @@ function StateValueCombobox({
   );
 }
 
+interface StateValueFieldProps {
+  node: FlowNode;
+  name: 'to' | 'from';
+  onChange: (key: string, value: unknown) => void;
+  suggestions: string[];
+  placeholder: string;
+}
+
+/** The state to go to or come from: a list stays a list, a single one is picked with suggestions. */
+function StateValueField({ node, name, onChange, suggestions, placeholder }: StateValueFieldProps) {
+  const raw = getNodeData<unknown>(node, name);
+  if (Array.isArray(raw)) {
+    return (
+      <IdList
+        values={raw}
+        onChange={(states) => onChange(name, states.length > 0 ? states : undefined)}
+        placeholder={placeholder}
+      />
+    );
+  }
+  return (
+    <StateValueCombobox
+      value={getNodeDataString(node, name)}
+      onChange={(state) => onChange(name, state || undefined)}
+      suggestions={suggestions}
+      placeholder={placeholder}
+    />
+  );
+}
+
 interface StateTriggerFieldsProps {
   node: FlowNode;
   onChange: (key: string, value: unknown) => void;
@@ -201,9 +232,6 @@ export function StateTriggerFields({ node, onChange, entities }: StateTriggerFie
     : typeof entityIdRaw === 'string' && entityIdRaw
       ? [entityIdRaw]
       : [];
-
-  const toValue = getNodeDataString(node, 'to');
-  const fromValue = getNodeDataString(node, 'from');
 
   // Collect state suggestions from all selected entities
   const stateSuggestions = useMemo(() => {
@@ -235,9 +263,10 @@ export function StateTriggerFields({ node, onChange, entities }: StateTriggerFie
 
       {/* To State */}
       <FormField label={t('nodes:triggers.fields.toState')}>
-        <StateValueCombobox
-          value={toValue}
-          onChange={(v) => onChange('to', v || undefined)}
+        <StateValueField
+          node={node}
+          name="to"
+          onChange={onChange}
           suggestions={stateSuggestions}
           placeholder={t('nodes:triggers.fields.toStatePlaceholder')}
         />
@@ -245,9 +274,10 @@ export function StateTriggerFields({ node, onChange, entities }: StateTriggerFie
 
       {/* From State */}
       <FormField label={t('nodes:triggers.fields.fromState')}>
-        <StateValueCombobox
-          value={fromValue}
-          onChange={(v) => onChange('from', v || undefined)}
+        <StateValueField
+          node={node}
+          name="from"
+          onChange={onChange}
           suggestions={stateSuggestions}
           placeholder={t('nodes:triggers.fields.fromStatePlaceholder')}
         />
