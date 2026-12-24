@@ -1,4 +1,10 @@
-import { type BlueprintInstance, type FlowGraph, INTERNAL_NODE_KEYS, isRecord } from '@flow/shared';
+import {
+  type BlueprintInstance,
+  type FlowEdge,
+  type FlowGraph,
+  INTERNAL_NODE_KEYS,
+  isRecord,
+} from '@flow/shared';
 import { dump as yamlDump } from 'js-yaml';
 import { analyzeTopology, type TopologyAnalysis } from './analyzer/topology';
 import { type ValidationResult, validateFlowGraph } from './analyzer/validator';
@@ -47,6 +53,11 @@ export interface TranspileResult {
    */
   output?: HAYamlOutput;
   /**
+   * Whether the config, read back, draws the graph it was written from. False when no strategy could
+   * write the graph as it is drawn: opened again, some steps would be connected differently.
+   */
+  matchesDrawing?: boolean;
+  /**
    * Topology analysis results
    */
   analysis?: TopologyAnalysis;
@@ -58,6 +69,46 @@ export interface TranspileResult {
    * Warnings from transpilation
    */
   warnings: string[];
+}
+
+/** What one strategy wrote for a graph. */
+interface Written {
+  config: Record<string, unknown>;
+  yaml: string;
+  output: HAYamlOutput;
+  matchesDrawing: boolean;
+}
+
+/** The lines of a graph as text, to compare two drawings of the same nodes. */
+function linesOf(edges: FlowEdge[]): Set<string> {
+  return new Set(
+    edges.map(({ source, sourceHandle, target }) => {
+      const handle = sourceHandle === 'true' || sourceHandle === 'false' ? sourceHandle : '';
+      return `${source}|${handle}|${target}`;
+    })
+  );
+}
+
+function drawsSameLines(a: FlowEdge[], b: FlowEdge[]): boolean {
+  const lines = linesOf(a);
+  const others = linesOf(b);
+  return lines.size === others.size && [...lines].every((line) => others.has(line));
+}
+
+/**
+ * The graph with ids that start with the type of their node, which is how the parser tells the saved
+ * ids apart. A graph from elsewhere can use any id.
+ */
+function withTypedIds(flow: FlowGraph): { graph: FlowGraph; idOf: (id: string) => string } {
+  const ids = new Map(flow.nodes.map((node, index) => [node.id, `${node.type}_${index}`]));
+  const idOf = (id: string): string => ids.get(id) ?? id;
+  const nodes = flow.nodes.map((node) => ({ ...node, id: idOf(node.id) }));
+  const edges = flow.edges.map((edge) => ({
+    ...edge,
+    source: idOf(edge.source),
+    target: idOf(edge.target),
+  }));
+  return { graph: { ...flow, nodes, edges }, idOf };
 }
 
 /** The graph without the parser's node hints, for a strategy that does not read them. */
@@ -123,34 +174,20 @@ export class FlowTranspiler {
     // Step 2: Analyze topology
     const analysis = this.analyzeTopology(flow);
 
-    // Step 3: Select strategy
-    let strategy: TranspilerStrategy;
-
-    if (options.forceStrategy) {
-      const forced = this.strategies.find((s) => s.name === options.forceStrategy);
-      if (!forced) {
-        return {
-          success: false,
-          errors: [`Unknown strategy: ${options.forceStrategy}`],
-          warnings,
-        };
+    // Step 3: The strategies that can write this graph, best first
+    const { forceStrategy } = options;
+    const strategies = this.strategies.filter((strategy) =>
+      forceStrategy ? strategy.name === forceStrategy : strategy.canHandle(analysis)
+    );
+    if (forceStrategy) {
+      if (strategies.length === 0) {
+        return { success: false, errors: [`Unknown strategy: ${forceStrategy}`], warnings };
       }
-      strategy = forced;
-
-      if (!strategy.canHandle(analysis)) {
+      if (forceStrategy === 'native' && !analysis.isTree) {
         warnings.push(
-          `Strategy "${strategy.name}" may not be optimal for this flow topology. ` +
+          `Strategy "${forceStrategy}" may not be optimal for this flow topology. ` +
             `Recommended: ${analysis.recommendedStrategy}`
         );
-      }
-    } else {
-      // Auto-select based on topology
-      const suitable = this.strategies.find((s) => s.canHandle(analysis));
-      if (!suitable) {
-        // Fall back to state-machine which handles everything
-        strategy = new StateMachineStrategy();
-      } else {
-        strategy = suitable;
       }
     }
 
@@ -165,33 +202,58 @@ export class FlowTranspiler {
       return { success: true, yaml: this.dump(config, options), config, output, warnings };
     }
 
-    // Step 4: Generate YAML output. A native build that could not place every node (a graph that
-    // is not nested after all) is redone by the general strategy.
-    let output = strategy.generate(flow, analysis);
-    if (output.incomplete && !options.forceStrategy) {
-      strategy = new StateMachineStrategy();
+    // Step 4: Write the config and read it back: the first one that draws this very graph is it. An
+    // edit can leave the parser's hints outdated, so nested steps are tried without them too. When
+    // no config matches, the last one is kept: the most general strategy.
+    const bare = withoutHints(flow);
+    const attempts = strategies.flatMap((strategy) =>
+      strategy instanceof StateMachineStrategy
+        ? [{ strategy, graph: bare }]
+        : [flow, bare].map((graph) => ({ strategy, graph }))
+    );
+    let written: Written | null = null;
+    for (const { strategy, graph } of attempts) {
+      written = this.write(strategy, graph, analysis, options) ?? written;
+      if (written?.matchesDrawing) break;
     }
-    if (strategy instanceof StateMachineStrategy) {
-      output = strategy.generate(withoutHints(flow), analysis);
-    }
-    warnings.push(...output.warnings);
-
-    // Step 5: Add the user's variables and the node positions (_cafe_metadata)
-    const generated = output.automation ?? output.script;
-    if (!generated) {
+    if (!written) {
       return { success: false, errors: ['The strategy generated no config'], warnings };
     }
-    const config = this.withVariables(flow, strategy, generated, output.nodeOrder);
+    warnings.push(...written.output.warnings);
+    return { success: true, ...written, analysis, warnings };
+  }
 
-    // Step 6: Serialize to YAML string with metadata
-    return {
-      success: true,
-      yaml: this.dump(config, options),
-      config,
-      output,
-      analysis,
-      warnings,
-    };
+  /** One strategy's config for the graph, with the user's variables and the canvas layout added. */
+  private write(
+    strategy: TranspilerStrategy,
+    flow: FlowGraph,
+    analysis: TopologyAnalysis,
+    options: YamlOptions
+  ): Written | null {
+    const output = strategy.generate(flow, analysis);
+    const generated = output.automation ?? output.script;
+    if (!generated) return null;
+    const config = this.withVariables(flow, strategy, generated, output.nodeOrder);
+    const yaml = this.dump(config, options);
+    return { config, yaml, output, matchesDrawing: this.readsBackAs(flow, strategy, output) };
+  }
+
+  /** Whether the steps a strategy just wrote for the graph draw it again when they are read. */
+  private readsBackAs(
+    flow: FlowGraph,
+    strategy: TranspilerStrategy,
+    output: HAYamlOutput
+  ): boolean {
+    const generated = output.automation ?? output.script;
+    if (output.incomplete || !generated) return false;
+    if (output.reworded) return true;
+    // Nested steps hold no ids: the parser gives them out in the written order. The state machine
+    // names its nodes in the steps themselves.
+    const { nodeOrder } = output;
+    const { graph, idOf } = nodeOrder ? withTypedIds(flow) : { graph: flow, idOf: String };
+    const stored = this.withVariables(graph, strategy, generated, nodeOrder?.map(idOf));
+    const kind = output.script ? 'script' : 'automation';
+    return drawsSameLines(graph.edges, new YamlParser().readEdges(structuredClone(stored), kind));
   }
 
   /**

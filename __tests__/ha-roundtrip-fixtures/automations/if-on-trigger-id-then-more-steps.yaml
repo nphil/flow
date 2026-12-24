@@ -1,0 +1,53 @@
+# An if that only asks which trigger it was, followed by steps that run for every trigger.
+id: fixture_if_trigger_then_more
+alias: Fixture - if on a trigger id, then more steps
+triggers:
+  - trigger: time
+    at: "07:00:00"
+    id: morning
+    alias: Morning
+  - trigger: state
+    entity_id: media_player.tv
+    from: "on"
+    to: "off"
+    id: tv_off
+    alias: TV turned off
+  - trigger: time
+    at: "22:00:00"
+    id: evening
+    alias: Evening
+actions:
+  - alias: A new day has started
+    if:
+      - alias: Started in the morning
+        condition: trigger
+        id:
+          - morning
+    then:
+      - alias: Mark the day as new
+        action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.new_day
+  - alias: What to do with the lamp
+    choose:
+      - alias: Lamp on
+        conditions:
+          - condition: trigger
+            id:
+              - morning
+              - tv_off
+        sequence:
+          - alias: Turn the lamp on
+            action: light.turn_on
+            target:
+              entity_id: light.lamp
+      - alias: Lamp off
+        conditions:
+          - condition: trigger
+            id: evening
+        sequence:
+          - alias: Turn the lamp off
+            action: light.turn_off
+            target:
+              entity_id: light.lamp
+mode: queued

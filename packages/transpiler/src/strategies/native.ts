@@ -61,8 +61,12 @@ export class NativeStrategy extends BaseStrategy {
   readonly name = 'native';
   readonly description = 'Generates nested HA YAML for simple tree-shaped automations and scripts';
 
+  /**
+   * Nested steps are worth trying for any graph without free cycles, not only for the ones that look
+   * nested: the transpiler reads the result back and only keeps it when it draws the same graph.
+   */
   canHandle(analysis: TopologyAnalysis): boolean {
-    return analysis.isTree;
+    return !analysis.hasCycles;
   }
 
   generate(flow: FlowGraph, _analysis: TopologyAnalysis): HAYamlOutput {
@@ -72,19 +76,21 @@ export class NativeStrategy extends BaseStrategy {
     });
 
     if (flow.kind === 'script') {
-      const { steps, unplaced } = builder.buildScript();
+      const { steps, unplaced, reworded } = builder.buildScript();
       pruneEmptyBranches(steps);
       return {
         script: { ...this.scriptSettings(flow), sequence: steps },
         warnings: [],
         strategy: this.name,
         incomplete: unplaced.length > 0,
+        reworded,
         nodeOrder: builder.writtenOrder(),
       };
     }
 
     const triggerIds = flow.nodes.filter((node) => node.type === 'trigger').map((node) => node.id);
-    const { rootConditions, actions, warnings, unplaced } = builder.buildActions(triggerIds);
+    const { rootConditions, actions, warnings, unplaced, reworded } =
+      builder.buildActions(triggerIds);
 
     const automation: Record<string, unknown> = {
       alias: flow.name,
@@ -105,6 +111,7 @@ export class NativeStrategy extends BaseStrategy {
       warnings,
       strategy: this.name,
       incomplete: unplaced.length > 0,
+      reworded,
       nodeOrder: [...triggerIds, ...builder.writtenOrder()],
     };
   }
@@ -260,6 +267,7 @@ export class NativeStrategy extends BaseStrategy {
       };
       if (node.data.alias) action.alias = node.data.alias;
       if (node.data.enabled === false) action.enabled = false;
+      if (node.data.continue_on_error) action.continue_on_error = true;
       if (typeof node.data.note === 'string') action.note = node.data.note;
       return action;
     }

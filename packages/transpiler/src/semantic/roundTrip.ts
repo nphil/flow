@@ -6,15 +6,34 @@ import { isJson, type Json } from './json';
 
 export type RoundTripStatus = 'ok' | 'open-fail' | 'emit-fail' | 'diff';
 
-export interface RoundTripResult {
+/** How one version of a config differs from another. */
+export interface ConfigChanges {
+  /** Differences in behavior (and, compared strictly, in shape). */
+  diffs: string[];
+  /** Prose (alias / note) present in the first version but missing from the second. */
+  lostAliases: string[];
+  lostNotes: string[];
+}
+
+/** What changed from `before` to `after`; the lists are empty when they mean the same. */
+export function compareConfigs(
+  before: Json,
+  after: Json,
+  options: CanonOptions = {}
+): ConfigChanges {
+  const from = canonicalizeConfig(before, options);
+  const to = canonicalizeConfig(after, options);
+  return {
+    diffs: semanticDiff(from.canon, to.canon),
+    lostAliases: from.prose.aliases.filter((alias) => !to.prose.aliases.includes(alias)),
+    lostNotes: from.prose.notes.filter((note) => !to.prose.notes.includes(note)),
+  };
+}
+
+export interface RoundTripResult extends ConfigChanges {
   status: RoundTripStatus;
   /** Parse or emit failure messages (status `open-fail` / `emit-fail`). */
   errors: string[];
-  /** Differences in behavior (status `diff`). Empty otherwise. */
-  diffs: string[];
-  /** Prose (alias / note) present in the original but missing from the output. */
-  lostAliases: string[];
-  lostNotes: string[];
   /** Parser/generator warnings. */
   warnings: string[];
   /** The regenerated config, when emission succeeded. */
@@ -54,17 +73,12 @@ export async function roundTripConfig(
   }
 
   // Both sides are read as the same kind: the one Flow opened the config as.
-  const sameKind = { ...options, kind: parsed.graph.kind };
-  const before = canonicalizeConfig(original, sameKind);
-  const after = canonicalizeConfig(regenerated, sameKind);
-  const diffs = semanticDiff(before.canon, after.canon);
+  const changes = compareConfigs(original, regenerated, { ...options, kind: parsed.graph.kind });
 
   return {
-    status: diffs.length === 0 ? 'ok' : 'diff',
+    status: changes.diffs.length === 0 ? 'ok' : 'diff',
     errors: [],
-    diffs,
-    lostAliases: before.prose.aliases.filter((a) => !after.prose.aliases.includes(a)),
-    lostNotes: before.prose.notes.filter((n) => !after.prose.notes.includes(n)),
+    ...changes,
     warnings: parsed.warnings ?? [],
     regenerated,
   };

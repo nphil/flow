@@ -1,0 +1,19 @@
+# An if on a trigger id as the only step, with a trigger it does not name.
+id: fixture_if_trigger_only_step
+alias: Fixture - if on a trigger id as the only step
+triggers:
+  - trigger: time
+    at: "07:00:00"
+    id: morning
+  - trigger: time
+    at: "22:00:00"
+    id: evening
+actions:
+  - if:
+      - condition: trigger
+        id: morning
+    then:
+      - action: light.turn_on
+        target:
+          entity_id: light.lamp
+mode: single

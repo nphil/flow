@@ -4,6 +4,7 @@ import type {
   FlowGraph,
   FlowNode,
   NodeHints,
+  ParallelBlockProps,
   ParallelBranchHint,
 } from '@flow/shared';
 import { readNodeHints } from '@flow/shared';
@@ -38,6 +39,8 @@ export interface BuiltActions {
   warnings: string[];
   /** Nodes the triggers lead to that no step was written for (a graph the builder cannot nest). */
   unplaced: string[];
+  /** A part of the graph is written in other words that mean the same (an `or`, a `not`). */
+  reworded: boolean;
 }
 
 interface Ctx {
@@ -79,11 +82,12 @@ interface Loop {
   count?: number | string;
 }
 
-/** A step with the alias / note / enabled of the block that owns it. */
-interface BlockProps {
-  alias?: string;
-  note?: string;
-  enabled?: false | string;
+/** A step with the alias / note / settings of the block that owns it. */
+type BlockProps = ParallelBlockProps;
+
+/** The settings of a block, as its first node carries them. */
+function blockSettings(hints: NodeHints): Pick<BlockProps, 'enabled' | 'continueOnError'> {
+  return { enabled: hints.blockEnabled, continueOnError: hints.blockContinueOnError };
 }
 
 /** The nodes that start one branch of a fan-out, and what its first node says about the branch. */
@@ -98,13 +102,23 @@ function unique<T>(items: T[]): T[] {
   return [...new Set(items)];
 }
 
+function sameMembers<T>(a: T[], b: T[]): boolean {
+  return a.length === b.length && a.every((item) => b.includes(item));
+}
+
 function defined(record: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
 }
 
 /** A step's own keys first, in the order Home Assistant's editor writes them. */
 function withBlockProps(props: BlockProps, body: Record<string, unknown>): Record<string, unknown> {
-  return defined({ alias: props.alias, note: props.note, enabled: props.enabled, ...body });
+  return defined({
+    alias: props.alias,
+    note: props.note,
+    enabled: props.enabled,
+    continue_on_error: props.continueOnError,
+    ...body,
+  });
 }
 
 /**
@@ -141,6 +155,8 @@ export class SequenceBuilder {
   private readonly order: string[] = [];
   /** Loops whose body is being built. */
   private readonly activeLoops = new Set<Loop>();
+  /** See `BuiltActions.reworded`. */
+  private reworded = false;
 
   constructor(
     private readonly flow: FlowGraph,
@@ -184,7 +200,11 @@ export class SequenceBuilder {
   /** The root conditions and the actions that follow the trigger nodes. */
   buildActions(triggerIds: string[]): BuiltActions {
     const built = this.buildActionList(triggerIds);
-    return { ...built, unplaced: this.unplacedNodes(triggerIds, triggerIds) };
+    return {
+      ...built,
+      unplaced: this.unplacedNodes(triggerIds, triggerIds),
+      reworded: this.reworded,
+    };
   }
 
   /**
@@ -193,14 +213,14 @@ export class SequenceBuilder {
    * automation it has no root conditions: conditions drawn right at the start (with no else) are
    * written as condition steps, which end the script when they fail.
    */
-  buildScript(): { steps: unknown[]; unplaced: string[] } {
+  buildScript(): { steps: unknown[]; unplaced: string[]; reworded: boolean } {
     const entryIds = findScriptEntryNodes(this.flow, this.backEdgeIds);
     const leading =
       entryIds.length === 1
         ? this.extractLeadingConditions(entryIds[0])
         : { conditions: [], nextIds: entryIds };
     const steps = [...leading.conditions, ...this.buildSequence(leading.nextIds, TOP).steps];
-    return { steps, unplaced: this.unplacedNodes(entryIds, []) };
+    return { steps, unplaced: this.unplacedNodes(entryIds, []), reworded: this.reworded };
   }
 
   /**
@@ -236,7 +256,7 @@ export class SequenceBuilder {
     return [...reached].filter((id) => !notSteps.includes(id) && !this.emitted.has(id));
   }
 
-  private buildActionList(triggerIds: string[]): Omit<BuiltActions, 'unplaced'> {
+  private buildActionList(triggerIds: string[]): Omit<BuiltActions, 'unplaced' | 'reworded'> {
     const firstActions = unique(triggerIds.flatMap((id) => this.targets(id)));
 
     if (firstActions.length === 1) {
@@ -266,8 +286,9 @@ export class SequenceBuilder {
     const orPattern = hinted ? null : this.detectOrPattern(firstActions);
     if (orPattern) {
       // Several conditions that all lead to the same step: that step runs when any of them holds.
+      this.reworded = true;
       for (const condition of orPattern.conditions) this.markEmitted(condition.id);
-      const orConditions = orPattern.conditions.map((c) => this.hooks.buildCondition(c));
+      const orConditions = this.buildConditions(orPattern.conditions, false);
       const body = this.buildSequence([orPattern.convergence], TOP).steps;
       return {
         rootConditions: null,
@@ -329,6 +350,7 @@ export class SequenceBuilder {
 
       // Connected through the false handle only: an inverted condition.
       const onward = falsePaths.length > 0 ? falsePaths : truePaths;
+      if (falsePaths.length > 0) this.reworded = true;
       conditions.push(
         falsePaths.length > 0 ? { condition: 'not', conditions: [condition] } : condition
       );
@@ -393,7 +415,11 @@ export class SequenceBuilder {
     const loop = this.loops.get(id);
     const testId =
       loop && !this.activeLoops.has(loop) ? (loop.conditions[0] ?? loop.initId) : undefined;
-    return this.hints(testId ?? id).stepDepth;
+    const { stepDepth, conditionIndex } = this.hints(testId ?? id);
+    // As read, a step never starts at the automation's own conditions or in the middle of a list of
+    // conditions. One that does was moved there on the canvas: its level is that of its old place.
+    const moved = (stepDepth ?? 0) < 0 || (conditionIndex ?? 0) > 0;
+    return moved ? undefined : stepDepth;
   }
 
   /** True when the node sits on a higher level than the list that is being built. */
@@ -474,7 +500,9 @@ export class SequenceBuilder {
    * When two or more branches go on (do not end in `stop`) they meet again at the join; that is
    * where the block ends. When only one goes on, the block's end cannot be seen from the edges
    * (the steps after the block hang off that one branch), so the `stepDepth` hints say where the
-   * branch's own steps stop and the steps after the block begin.
+   * branch's own steps stop and the steps after the block begin. A branch that leads nowhere (a
+   * false handle with no line) ends the run: then no step comes after the block, and all that
+   * follows the branch that goes on belongs to it.
    */
   private buildBranches(
     branchStarts: string[][],
@@ -484,11 +512,13 @@ export class SequenceBuilder {
   ): { results: Built[]; next: string[] } {
     const starts = unique(branchStarts.flat());
     const live = starts.filter((id) => !this.isDead(id));
-    const join = this.structure.joinOf(starts);
+    // Several branches that all start at one node hold no steps of their own: that node is the join.
+    const meetAtOnce = starts.length === 1 && branchStarts.filter((b) => b.length > 0).length > 1;
+    const join = meetAtOnce ? starts[0] : this.structure.joinOf(starts);
     const branchCtx: Ctx = {
       level: ctx.level + 1,
       joinId: join ?? ctx.joinId,
-      hints: join === null && live.length <= 1,
+      hints: join === null && live.length <= 1 && branchStarts.every((branch) => branch.length > 0),
     };
     const results = branchStarts.map((branch, index) => {
       beforeBranch?.(index);
@@ -501,10 +531,14 @@ export class SequenceBuilder {
   }
 
   private buildConditionBlock(node: ConditionNode, ctx: Ctx): StepOut {
-    const hints = this.hints(node.id);
     if (this.isGate(node, ctx)) return this.buildGate(node);
-    if (hints.chooseBranch === 0) return this.buildChoose(node, ctx);
-    return this.buildIf(node, ctx);
+    // A branch that no longer follows the one before it (a step was put between them) starts a
+    // `choose` of its own with the branches after it.
+    const { chooseBranch, stepDepth } = this.hints(node.id);
+    // The levels of a block's steps were read together with the block. When an edit moved the block
+    // into another list they still agree with each other, so they are compared with its own level.
+    const own = stepDepth !== undefined && stepDepth >= 0 ? { ...ctx, level: stepDepth } : ctx;
+    return chooseBranch === undefined ? this.buildIf(node, own) : this.buildChoose(node, own);
   }
 
   /**
@@ -538,6 +572,11 @@ export class SequenceBuilder {
       if (next?.type !== 'condition' || this.emitted.has(next.id)) return chain;
       if (this.loops.has(next.id) || this.loopMembers.has(next.id)) return chain;
 
+      // One list has one else, drawn from its first condition and maybe from the others too. A
+      // condition that leads somewhere else when it fails opens a block of its own.
+      const nextElse = this.targets(next.id, 'false');
+      if (nextElse.length > 0 && !sameMembers(nextElse, elseTargets)) return chain;
+
       const lastIndex = this.hints(last.id).conditionIndex;
       const nextHints = this.hints(next.id);
       if (lastIndex !== undefined) {
@@ -551,13 +590,27 @@ export class SequenceBuilder {
           nextHints.gateStep ||
           nextHints.conditionIndex !== undefined ||
           nextHints.stepDepth !== undefined;
-        const nextElse = this.targets(next.id, 'false');
-        const sameElse =
-          nextElse.length === 0 || (nextElse.length === 1 && elseTargets.includes(nextElse[0]));
-        if (structural || !sameElse) return chain;
+        if (structural) return chain;
       }
       chain.push(next);
     }
+  }
+
+  /**
+   * The conditions of one list, each under the name the canvas shows for it. The first one can be
+   * shown under the name of the step it opens instead (`headNamesStep`): that name goes to the step,
+   * and the condition keeps the name it was read with.
+   */
+  private buildConditions(
+    chain: ConditionNode[],
+    headNamesStep: boolean
+  ): Record<string, unknown>[] {
+    return chain.map((node, index) => {
+      const condition = this.hooks.buildCondition(node);
+      return index === 0 && headNamesStep
+        ? condition
+        : defined({ ...condition, alias: node.data.alias || undefined });
+    });
   }
 
   /** The alias an `if` step or choose branch gets: the node's own when it was edited. */
@@ -596,7 +649,7 @@ export class SequenceBuilder {
               level: ctx.level + 1,
               joinId: ctx.joinId,
               ends: elseStarts,
-              hints: true,
+              hints: false,
             }),
             { steps: [], end: null },
           ],
@@ -608,9 +661,9 @@ export class SequenceBuilder {
     const props: BlockProps = {
       alias: marked ? this.stepAlias(first) : (hints.stepAlias ?? first.data.alias),
       note: hints.stepNote,
-      enabled: hints.blockEnabled,
+      ...blockSettings(hints),
     };
-    const conditions = chain.map((node) => this.hooks.buildCondition(node));
+    const conditions = this.buildConditions(chain, true);
 
     // Drawn on the canvas: `if C then [..., stop]` followed by steps. What follows runs only when
     // the condition fails, so it stays a sibling of the `if` instead of moving into an `else`.
@@ -648,13 +701,15 @@ export class SequenceBuilder {
       for (const node of chain) this.emitted.add(node.id);
       branches.push({ chain, thenStarts: this.targets(chain[chain.length - 1].id, 'true') });
 
-      // The next branch (or the default) hangs off the first condition's false handle.
+      // The next branch (or the default) hangs off the first condition's false handle. The numbers
+      // of the branches go up; one that was deleted leaves a gap.
+      const branch: number = this.hints(head.id).chooseBranch ?? 0;
       const falseTargets = this.targets(head.id, 'false');
       const candidate = falseTargets.length === 1 ? this.node(falseTargets[0]) : undefined;
       const isNextBranch =
         candidate?.type === 'condition' &&
         !this.emitted.has(candidate.id) &&
-        this.hints(candidate.id).chooseBranch === branches.length;
+        (this.hints(candidate.id).chooseBranch ?? 0) > branch;
       head = isNextBranch ? candidate : undefined;
       defaultStarts = isNextBranch ? [] : falseTargets;
     }
@@ -673,13 +728,13 @@ export class SequenceBuilder {
       return defined({
         alias: this.stepAlias(chain[0]),
         note: stepNote,
-        conditions: chain.map((node) => this.hooks.buildCondition(node)),
+        conditions: this.buildConditions(chain, true),
         sequence: results[index].steps,
       });
     });
     const defaultSteps = results[results.length - 1].steps;
     const step = withBlockProps(
-      { alias: block.blockAlias, note: block.blockNote, enabled: block.blockEnabled },
+      { alias: block.blockAlias, note: block.blockNote, ...blockSettings(block) },
       { choose, default: defaultSteps.length > 0 ? defaultSteps : undefined }
     );
     return { kind: 'step', steps: [step], next };
@@ -771,29 +826,31 @@ export class SequenceBuilder {
     );
     this.activeLoops.delete(loop);
     for (const id of after) this.markEmitted(id);
-    const conditions = loop.conditions.flatMap((id) => {
-      const node = this.node(id);
-      return node?.type === 'condition' ? [this.hooks.buildCondition(node)] : [];
-    });
+    const tests = loop.conditions
+      .map((id) => this.node(id))
+      .filter((node): node is ConditionNode => node?.type === 'condition');
 
     let test: Record<string, unknown>;
     let props: BlockProps;
     if (loop.kind === 'count') {
       test = { count: loop.count };
       const init = loop.initId ? this.node(loop.initId) : undefined;
-      const { blockEnabled } = loop.initId ? this.hints(loop.initId) : {};
-      props = { alias: init?.data.alias, note: init?.data.note, enabled: blockEnabled };
+      const settings = loop.initId ? blockSettings(this.hints(loop.initId)) : {};
+      props = { alias: init?.data.alias, note: init?.data.note, ...settings };
     } else {
-      test = { [loop.kind]: conditions };
       const first = this.hints(loop.conditions[0]);
-      props = { alias: first.blockAlias, note: first.blockNote, enabled: first.blockEnabled };
+      // The first test stands for the loop on the canvas, except in an `until` that has a body.
+      const headNamesStep =
+        first.blockAlias !== undefined && (loop.kind === 'while' || loop.bodyStarts.length === 0);
+      test = { [loop.kind]: this.buildConditions(tests, headNamesStep) };
+      props = {
+        alias: headNamesStep ? tests[0]?.data.alias : first.blockAlias,
+        note: first.blockNote,
+        ...blockSettings(first),
+      };
     }
-    const step = { repeat: { ...test, sequence: body.steps } };
-    return {
-      kind: 'step',
-      steps: [defined({ ...step, alias: props.alias, note: props.note, enabled: props.enabled })],
-      next: loop.exitStarts,
-    };
+    const step = withBlockProps(props, { repeat: { ...test, sequence: body.steps } });
+    return { kind: 'step', steps: [step], next: loop.exitStarts };
   }
 
   /** Finds every loop: from the loop hints, then (for older graphs) from the back-edges alone. */

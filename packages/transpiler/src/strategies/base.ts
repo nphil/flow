@@ -27,6 +27,12 @@ export interface HAYamlOutput {
    */
   incomplete?: boolean;
   /**
+   * True when a part of the graph was written in other words that mean the same (several conditions
+   * as one `or`, a condition used through its false handle as a `not`). Read back, it draws a
+   * different graph, so the two cannot be compared line by line.
+   */
+  reworded?: boolean;
+  /**
    * The node ids in the order the strategy wrote them out, when that is the order the parser meets
    * them again (nested steps). Canvas positions are saved in this order.
    */

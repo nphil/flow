@@ -9,11 +9,13 @@ Flow supports two transpilation strategies:
 1. **Native Strategy** - Generates standard Home Assistant YAML with `if/then/else` and `choose` blocks
 2. **State Machine Strategy** - Generates a virtual CPU pattern for complex flows with cycles or cross-links
 
-The state-machine format is automatically selected when the flow graph contains:
+`FlowTranspiler.transpile()` tries the native strategy first, with and then without the parser's hints, and reads each result back. It keeps the first one that draws the same lines as the canvas. The state machine is written only when none does:
 
-- Cycles (loops back to earlier nodes)
-- Cross-links (jumping across branches)
-- Converging paths (multiple paths merging)
+- A cycle that is not a `repeat` loop (a line back to an earlier step)
+- A line that jumps into the middle of another branch
+- One of several triggers that starts at a step of its own
+
+Paths that merge again, and one `if` per trigger, are native steps. The editor warns before it saves a flow as a state machine that was not one when it was opened (`packages/frontend/src/lib/save-check.ts`).
 
 ## State Machine YAML Structure
 

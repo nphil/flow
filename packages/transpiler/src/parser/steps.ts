@@ -58,7 +58,7 @@ export interface StepsOptions {
   depth: number;
   /** Home Assistant trace path of this list; step `i` is `${pathPrefix}/${i}`. */
   pathPrefix: string;
-  /** Trigger node id -> the trigger's own `id`, to give `if: trigger id` its own trigger. */
+  /** Trigger node id -> the trigger's own `id`; only for a list the triggers lead into. */
   triggerNodeMap?: Map<string, string>;
 }
 
@@ -117,6 +117,20 @@ function blockEnabledOf(value: unknown): false | string | undefined {
   return value === false || typeof value === 'string' ? value : undefined;
 }
 
+function continueOnErrorOf(step: Record<string, unknown>): true | undefined {
+  return step.continue_on_error === true ? true : undefined;
+}
+
+/** What a block says about itself besides its name: switched off, or going on after an error. */
+function blockSettingsOf(
+  step: Record<string, unknown>
+): Pick<NodeHints, 'blockEnabled' | 'blockContinueOnError'> {
+  return {
+    blockEnabled: blockEnabledOf(step.enabled),
+    blockContinueOnError: continueOnErrorOf(step),
+  };
+}
+
 /** Steps written as one mapping instead of a list are a list of one. */
 function toStepList(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
@@ -148,6 +162,13 @@ function isServiceStep(step: Record<string, unknown>): boolean {
   return typeof step.service === 'string' || typeof step.action === 'string';
 }
 
+/** A step that a template switches on or off, where the card for it only knows on and off. */
+function isSwitchedByTemplate(step: Record<string, unknown>): boolean {
+  if (typeof step.enabled !== 'string') return false;
+  const isBlock = 'if' in step || 'choose' in step || 'parallel' in step;
+  return !isBlock && !(isRecord(step.repeat) && !('for_each' in step.repeat));
+}
+
 /** One `parallel` branch: its steps, and the alias / note of a `{alias, note, sequence}` wrapper. */
 interface ParallelBranchSteps {
   steps: unknown[];
@@ -168,9 +189,11 @@ function parallelBranch(branch: unknown): ParallelBranchSteps {
   return { steps: [branch] };
 }
 
-/** The trigger ids of a lone `condition: trigger` (no else), or null when the `if` is not one. */
-function routedTriggerIds(conditions: HACondition[], hasElse: boolean): string[] | null {
-  if (hasElse || conditions.length !== 1) return null;
+/** The trigger ids an `if` asks for when that is all it does (no else), or null for any other step. */
+function routedTriggerIds(step: unknown): string[] | null {
+  if (!isRecord(step) || !('if' in step && 'then' in step)) return null;
+  const conditions = normalizeConditionList(step.if);
+  if (toStepList(step.else).length > 0 || conditions.length !== 1) return null;
   const [only] = conditions;
   if (only.condition !== 'trigger') return null;
   const id = only.id;
@@ -179,12 +202,40 @@ function routedTriggerIds(conditions: HACondition[], hasElse: boolean): string[]
   return null;
 }
 
+/**
+ * True when a list is nothing but one `if: trigger id` per trigger: each trigger that leads into it
+ * is named by exactly one step, so no other step can run for it. Only then is every trigger drawn
+ * with a branch of its own. Next to any other step, a trigger also runs what follows the `if` that
+ * names it and the other triggers go past that `if`, so the list is drawn as the sequence it is.
+ */
+function isOneIfPerTrigger(
+  actions: unknown[],
+  previous: Exit[],
+  triggerNodeMap: Map<string, string>
+): boolean {
+  const named: string[] = [];
+  for (const step of actions) {
+    const ids = routedTriggerIds(step);
+    if (ids === null) return false;
+    named.push(...ids);
+  }
+  return (
+    previous.length > 0 &&
+    new Set(named).size === named.length &&
+    previous.every((exit) => named.includes(triggerNodeMap.get(exit.id) ?? ''))
+  );
+}
+
 export class StepParser {
   constructor(private readonly services: StepParserServices) {}
 
   parseActions(actions: unknown[], options: StepsOptions): StepsResult {
-    const { previous, depth, pathPrefix, triggerNodeMap } = options;
+    const { previous, depth, pathPrefix } = options;
     const { warnings, getNextNodeId } = this.services;
+    const triggerNodeMap =
+      options.triggerNodeMap && isOneIfPerTrigger(actions, previous, options.triggerNodeMap)
+        ? options.triggerNodeMap
+        : undefined;
 
     const nodes: FlowNode[] = [];
     const edges: FlowEdge[] = [];
@@ -212,6 +263,12 @@ export class StepParser {
       lastDeadEnds = [];
     };
 
+    /** A step Flow has no node for: it stays on the canvas and is saved back exactly as written. */
+    const keepAsWritten = (step: Record<string, unknown>, index: number): void => {
+      warnings.push(`Step ${index} is kept exactly as written: ${Object.keys(step).join(', ')}`);
+      addStep(this.verbatimNode(step), `${pathPrefix}/${index}`);
+    };
+
     const takeBlock = (block: BlockResult): void => {
       nodes.push(...block.nodes);
       edges.push(...block.edges);
@@ -236,6 +293,8 @@ export class StepParser {
         current = [{ id: gate.id, handle: 'true' }];
         // A disabled condition never fails, so it never ends the list.
         if (step.enabled !== false) gateExits.push({ id: gate.id, handle: 'false' });
+      } else if (isSwitchedByTemplate(step)) {
+        keepAsWritten(step, index);
       } else if (isVariablesStep(step)) {
         const { alias, variables, enabled, ...extraProps } = step;
         const node: SetVariablesNode = {
@@ -285,8 +344,8 @@ export class StepParser {
           triggerNodeMap,
         });
         takeBlock(block);
-        // Trigger-id routing: the triggers that did not match this block stay available as the
-        // entry of the next `if`; the matched branch does not feed the steps that follow.
+        // One `if` per trigger: the triggers this one does not name enter the next `if`, and its
+        // own branch does not feed the steps that follow.
         if (block.unconsumed.length > 0) current = block.unconsumed;
       } else if (isDeviceAction(raw)) {
         addStep(this.deviceNode(step), actionPath);
@@ -361,10 +420,8 @@ export class StepParser {
         addStep(node, actionPath);
         ended = enabled !== false;
       } else {
-        // A step Flow has no node for (`scene:`, `service_template:`, a `sequence:` group, an
-        // integration's own step): it stays on the canvas and is saved back exactly as written.
-        warnings.push(`Step ${index} is kept exactly as written: ${Object.keys(step).join(', ')}`);
-        addStep(this.verbatimNode(step), actionPath);
+        // `scene:`, `service_template:`, a `sequence:` group, an integration's own step, ...
+        keepAsWritten(step, index);
       }
     });
 
@@ -610,7 +667,7 @@ export class StepParser {
     const chain = this.conditionChain(conditions, 'If', (index) => ({
       // The alias the canvas shows on the first condition is the alias of the `if` step.
       alias: index === 0 ? (stepAlias ?? str(conditions[0]?.alias)) : undefined,
-      ...(index === 0 ? { stepAlias, stepNote, blockEnabled: blockEnabledOf(step.enabled) } : {}),
+      ...(index === 0 ? { stepAlias, stepNote, ...blockSettingsOf(step) } : {}),
     }));
     const nodes: FlowNode[] = [...chain.nodes];
     const edges: FlowEdge[] = [...chain.edges];
@@ -623,18 +680,14 @@ export class StepParser {
     // The if step's own trace step has no node of its own; it maps to the first condition.
     recorder.record(first.id, pathPrefix);
 
-    // A lone `condition: trigger` with no else gives each trigger its own branch: only the
-    // triggers it names connect to it.
-    const routed = routedTriggerIds(conditions, hasElse);
-    const isRouted = (id: string): boolean => {
-      const triggerId = triggerNodeMap?.get(id);
-      return triggerId === undefined || (routed?.includes(triggerId) ?? true);
-    };
-    for (const exit of previous) {
-      if (routed !== null && !isRouted(exit.id)) continue;
+    // In a list of one `if` per trigger, only the triggers this one names connect to it.
+    const routed = triggerNodeMap ? routedTriggerIds(step) : null;
+    const isRouted = (exit: Exit): boolean =>
+      routed === null || routed.includes(triggerNodeMap?.get(exit.id) ?? '');
+    for (const exit of previous.filter(isRouted)) {
       edges.push(createEdge(exit.id, first.id, exit.handle));
     }
-    const unconsumed = routed === null ? [] : previous.filter((exit) => !isRouted(exit.id));
+    const unconsumed = previous.filter((exit) => !isRouted(exit));
 
     const lists: StepsResult[] = [];
     const thenResult = this.parseActions(thenSteps, {
@@ -710,14 +763,8 @@ export class StepParser {
               stepNote: str(choice.note),
             }
           : {}),
-        // The `choose` step's own alias / note / enabled ride on the very first condition.
-        ...(branchIndex === 0 && index === 0
-          ? {
-              blockAlias: str(step.alias),
-              blockNote: str(step.note),
-              blockEnabled: blockEnabledOf(step.enabled),
-            }
-          : {}),
+        // The `choose` step's own alias / note / settings ride on the very first condition.
+        ...(branchIndex === 0 && index === 0 ? this.blockHints(step) : {}),
       }));
       const first = chain.nodes[0];
       const last = chain.nodes[chain.nodes.length - 1];
@@ -816,6 +863,7 @@ export class StepParser {
       alias: str(step.alias),
       note: str(step.note),
       enabled: blockEnabledOf(step.enabled),
+      continueOnError: continueOnErrorOf(step),
     };
     const hasBlockProps = Object.values(block).some((value) => value !== undefined);
     branches.forEach((branch, branchIndex) => {
@@ -867,12 +915,12 @@ export class StepParser {
     return this.parseRepeatOpaque(step, repeat, options);
   }
 
-  /** The loop's own alias / note / enabled, carried by its first node. */
-  private loopBlockHints(step: Record<string, unknown>): NodeHints {
+  /** A block's own alias / note / settings (`choose`, `repeat`), carried by its first node. */
+  private blockHints(step: Record<string, unknown>): NodeHints {
     return {
       blockAlias: str(step.alias),
       blockNote: str(step.note),
-      blockEnabled: blockEnabledOf(step.enabled),
+      ...blockSettingsOf(step),
     };
   }
 
@@ -884,7 +932,7 @@ export class StepParser {
   ): BlockResult {
     const { previous, depth, pathPrefix } = options;
     const { recorder } = this.services;
-    const block = this.loopBlockHints(step);
+    const block = this.blockHints(step);
 
     // condition →(true)→ body … →(back-edge)→ condition;  condition →(false)→ what follows
     const chain = this.conditionChain(conditions, 'While', (index) => ({
@@ -929,7 +977,7 @@ export class StepParser {
   ): BlockResult {
     const { previous, depth, pathPrefix } = options;
     const { recorder } = this.services;
-    const block = this.loopBlockHints(step);
+    const block = this.blockHints(step);
 
     // body … → condition →(true)→ what follows;  condition →(false, back-edge)→ body start
     const body = this.parseActions(toStepList(repeat.sequence), {
@@ -992,7 +1040,7 @@ export class StepParser {
     const { previous, depth, pathPrefix } = options;
     const { getNextNodeId, recorder } = this.services;
     const count = repeat.count;
-    const block = this.loopBlockHints(step);
+    const block = this.blockHints(step);
 
     const counterId = getNextNodeId('set_variables');
     const counterVar = `_repeat_counter_${counterId.replace(/[^a-zA-Z0-9_]/g, '_')}`;
@@ -1007,7 +1055,7 @@ export class StepParser {
         variables: { [counterVar]: 0 },
         loopRole: 'count-init',
         loopCount: typeof count === 'number' || typeof count === 'string' ? count : undefined,
-        blockEnabled: block.blockEnabled,
+        ...blockSettingsOf(step),
       },
     };
     // The repeat step's own trace step maps to the loop's entry: the counter-init runs first.
@@ -1080,6 +1128,7 @@ export class StepParser {
         note: str(note),
         repeat: repeat as ActionNode['data']['repeat'],
         enabled: typeof enabled === 'boolean' ? enabled : undefined,
+        continue_on_error: continueOnErrorOf(step),
       },
     };
     this.services.recorder.record(node.id, pathPrefix);

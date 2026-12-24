@@ -1,0 +1,31 @@
+# Two ifs on trigger ids behind a condition of the automation, then a step they share.
+id: fixture_if_trigger_behind_condition
+alias: Fixture - ifs on trigger ids behind a condition
+triggers:
+  - trigger: time
+    at: "07:00:00"
+    id: morning
+  - trigger: time
+    at: "22:00:00"
+    id: evening
+conditions:
+  - condition: state
+    entity_id: input_boolean.vacation
+    state: "off"
+actions:
+  - if:
+      - condition: trigger
+        id: morning
+    then:
+      - action: light.turn_on
+        target:
+          entity_id: light.lamp
+  - if:
+      - condition: trigger
+        id: evening
+    then:
+      - action: light.turn_off
+        target:
+          entity_id: light.lamp
+  - action: script.tell_the_time
+mode: single

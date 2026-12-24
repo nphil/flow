@@ -4,7 +4,7 @@ How well Flow opens and saves Home Assistant 2026.9 automations and scripts with
 
 - **Fixtures**: `__tests__/ha-roundtrip-fixtures/{automations,scripts}/*.yaml`, one complete Home Assistant config per file, written in the shape HA stores (plural `triggers:`/`conditions:`/`actions:`, `trigger:` and `action:` keys) plus dedicated fixtures for the legacy spellings. Every fixture's triggers, conditions and actions were validated against a live Home Assistant 2026.9 (`validate_config`, no automation was saved); top-level keys were checked against the automation/script schema in HA core. Entity, device and webhook ids are synthetic.
 - **Check**: `roundTripConfig()` (`packages/transpiler/src/semantic`): open the config in Flow, save it back, compare canonical forms, strictly: the author's spelling of a construct (`choose` stays `choose`, `service:` stays `service:`) counts too. The corpus test (`packages/transpiler/src/__tests__/ha-roundtrip-corpus.test.ts`) would list every failing fixture in `KNOWN_GAPS` and assert that it still fails, so fixing a construct without removing its entry turns the suite red. The list is empty. The corpus test also checks that dragged node positions survive an open, save and open for every fixture, and that a blueprint instance opens read-only and is written back exactly as read.
-- **Snapshot**: measured on `main` at v1.4.0. Re-run the corpus test after every transpiler change; the tables below are a snapshot, the test is the live check. `yarn verify:ha` (needs `HA_URL` and a token) runs the same check against the automations and scripts of a live Home Assistant.
+- **Snapshot**: measured at v1.4.2. Re-run the corpus test after every transpiler change; the tables below are a snapshot, the test is the live check. `yarn verify:ha` (needs `HA_URL` and a token) runs the same check against the automations and scripts of a live Home Assistant.
 
 ## Result classes
 
@@ -19,16 +19,16 @@ How well Flow opens and saves Home Assistant 2026.9 automations and scripts with
 
 ## Summary
 
-350 fixtures (325 automations, 25 scripts) were run; the three older fixtures owned by the transpiler work are not counted. Every one is OK, in strict mode. Three of them are blueprint instances (two automations, one script): they open read-only, because Home Assistant builds their steps from the blueprint.
+355 fixtures (330 automations, 25 scripts) were run; the three older fixtures owned by the transpiler work are not counted. Every one is OK, in strict mode. Three of them are blueprint instances (two automations, one script): they open read-only, because Home Assistant builds their steps from the blueprint.
 
 | Area | Fixtures | OK | LOST DATA | CHANGED MEANING | REWRITTEN | REJECTED (cannot open) | OPENS BUT STATE-MACHINE |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Automation-level | 32 | 32 | 0 | 0 | 0 | 0 | 0 |
 | Triggers | 68 | 68 | 0 | 0 | 0 | 0 | 0 |
 | Conditions | 66 | 66 | 0 | 0 | 0 | 0 | 0 |
-| Actions | 159 | 159 | 0 | 0 | 0 | 0 | 0 |
+| Actions | 164 | 164 | 0 | 0 | 0 | 0 | 0 |
 | Scripts | 25 | 25 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **350** | **350** | **0** | **0** | **0** | **0** | **0** |
+| **Total** | **355** | **355** | **0** | **0** | **0** | **0** | **0** |
 
 The first audit (v1.3.0) found 227 of 345 OK, 7 LOST DATA, 58 CHANGED MEANING, 19 REWRITTEN and 34 REJECTED, all 23 scripts among the rejected. The transpiler work since then (see "Step structure" below) and scripts in 1.4.0 closed every one of them. The tables keep the construct column; the result column is `OK` for all rows.
 
@@ -394,6 +394,11 @@ Each row is one fixture; `construct` is the comment at the top of the fixture fi
 | if nested inside the then branch of another if | `if-nested-in-then.yaml` | OK | - |
 | if/then/else with several steps in both branches | `if-then-else.yaml` | OK | - |
 | if/then without an else | `if-then-only.yaml` | OK | - |
+| An if that only asks which trigger it was, then steps that run for every trigger | `if-on-trigger-id-then-more-steps.yaml` | OK | - |
+| An if on a trigger id as the only step, with a trigger it does not name | `if-on-trigger-id-only-step.yaml` | OK | - |
+| Two ifs on trigger ids behind a condition of the automation, then a step they share | `if-on-trigger-id-behind-condition.yaml` | OK | - |
+| Every kind of block (if, choose, repeat, parallel) with `continue_on_error` | `blocks-continue-on-error.yaml` | OK | - |
+| Plain steps, and a `stop`, with a template as `enabled` | `steps-enabled-template.yaml` | OK (kept as written) | - |
 | Two independent ifs back to back, then a shared final step | `if-two-ifs-in-a-row.yaml` | OK | - |
 
 #### repeat
@@ -596,11 +601,13 @@ Every structural fixture round-trips in strict mode (`choose` stays `choose`, an
 
 How it works: a flow graph is flat, and several different step trees draw the same graph. The parser therefore writes small hints into the nodes it creates (`stepDepth`, `conditionIndex`, `chooseBranch`, `gateStep`, `loopRole`, `parallelPath`, `blockEnabled`, `verbatimStep`; one list in `packages/shared/src/schemas/node-hints.ts`), and the generator (`strategies/sequence-builder.ts`) reads them while it rebuilds the nested steps. A hint is only believed while it agrees with the graph, so an edited or hand-drawn graph falls back to being read from its edges alone. Hints never reach the saved YAML and are not shown as editable properties. The parser lists, for every list of steps, where control leaves it (a failing inline condition leaves only its own list, a `stop` leaves nothing), which is what lets a block end where it ended in the original.
 
+**Every save is checked against the drawing.** `FlowTranspiler.transpile()` writes the native steps with the hints, then without them, reads each result back and keeps the first one that draws the same lines; the state machine comes last. The result says so in `matchesDrawing`. The editor uses the same check twice (`packages/frontend/src/lib/save-check.ts`): when an automation is opened, to say what Flow cannot keep, and when the save dialog opens, to say that a save would store one large loop, start several steps at once, or draw something else. Two suites guard this: `edits-saved-as-drawn.test.ts` in the transpiler (a step added on every free exit and on every line, a step removed) and `save-corpus.test.ts` in the editor (every fixture goes through the real open and save, unchanged and without a warning).
+
 A loop that is entered at several nodes (a `repeat` whose body starts with a parallel block: one entry per branch, and the test loops back to all of them) is read as one loop: the search for loop back-edges treats an edge to a node with the same predecessors as an open back-edge target as a back-edge too (`findBackEdges`), and a `repeat: until:` inside a parallel branch hands its body the branch's parallel path. Four corpus fixtures and one script cover it.
 
-Known limits: this is proven on the corpus and on the live automations and scripts of one installation (`yarn verify:ha`: 61 of 61, exact shape), not on every possible nesting.
+Known limits: this is proven on the corpus and on the live automations and scripts of one installation (`yarn verify:ha`, exact shape, and 2,325 single edits on them), not on every possible nesting.
 
 - A developer fuzz run (random automations nested three levels deep, strict comparison) once found automations saved with steps moved across a block boundary when stops, inline conditions and parallel blocks are combined in one tree. That run is not in the repository and was not repeated for 1.4.0, so the limit stays documented as it was.
-- Two loop shapes that no fixture covers are still rewritten when saved. A `repeat: until:` that is the very first step of another `repeat: until:` body (both loops start at the same node) is saved with the inner loop as plain steps: it no longer repeats. A loop that is the only step of a `parallel:` with a single branch is saved without the `parallel:` wrapper (same behavior, different shape).
+- Two loop shapes that no fixture covers are still rewritten when saved, and Flow says so when it opens one. A `repeat: until:` that is the very first step of another `repeat: until:` body (both loops start at the same node) is saved as a state machine: it runs the same. A loop that is the only step of a `parallel:` with a single branch is saved without the `parallel:` wrapper (same behavior, different shape).
 
 New findings from real automations belong in the corpus as fixtures.

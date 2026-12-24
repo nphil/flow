@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isRecord } from '../guards';
 
 /**
  * Validation schemas for node data.
@@ -31,17 +32,30 @@ export const WaitNodeValidationSchema = z
   );
 
 /**
- * Action node validation - requires either:
- *   - service in domain.service format (service call action), or
- *   - event string (fire event action)
+ * An action node that is a real step although it calls no service: a stop, a fired event, a repeat
+ * block, a reply to a voice command, a device action, or a step Flow keeps exactly as written.
+ */
+export function isStepWithoutService(data: Record<string, unknown>): boolean {
+  return (
+    'stop' in data ||
+    (typeof data.event === 'string' && data.event.trim() !== '') ||
+    data.repeat !== undefined ||
+    'set_conversation_response' in data ||
+    data.verbatimStep !== undefined ||
+    (isRecord(data.data) && typeof data.data.device_id === 'string')
+  );
+}
+
+/**
+ * Action node validation - requires a service in domain.service format, unless the step is one that
+ * calls no service.
  */
 export const ActionNodeValidationSchema = z
   .object({
     service: z.string().optional(),
     event: z.string().optional(),
-    // Stop action ("halt automation") — `data.stop` is a string (possibly
-    // empty) message, never undefined, once the node is a stop action.
-    stop: z.string().optional(),
+    // Stop action ("halt automation"): the message, which can be empty or missing (null).
+    stop: z.string().nullish(),
     // Opaque repeat block (count/while/until/for_each variants the parser
     // couldn't explode into a subgraph, or the additive for_each node —
     // see YamlParser.ts isRepeatAction / native.ts+state-machine.ts
@@ -50,17 +64,9 @@ export const ActionNodeValidationSchema = z
   })
   .passthrough()
   .superRefine((data, ctx) => {
-    const hasEvent = typeof data.event === 'string' && data.event.trim() !== '';
     const hasService = typeof data.service === 'string' && data.service.trim() !== '';
-    // Stop actions store their message in `stop` (possibly '') instead of
-    // `service`/`event`; repeat.for_each (and any other opaque repeat block)
-    // stores its config in `repeat` instead. Neither is a service/event call,
-    // so without this check every stop or repeat.for_each action would show a
-    // permanent false "service or event required" error and block saving.
-    const hasStop = data.stop !== undefined;
-    const hasRepeat = data.repeat !== undefined;
 
-    if (!hasEvent && !hasService && !hasStop && !hasRepeat) {
+    if (!hasService && !isStepWithoutService(data)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'Either a service (e.g. light.turn_on) or an event name is required',
@@ -79,8 +85,8 @@ export const ActionNodeValidationSchema = z
   });
 
 /**
- * Helper to check if an entity_id value is non-empty.
- * Handles both string and array formats.
+ * Helper to check if a value that can be one text or a list of texts (an entity_id, an event type)
+ * is non-empty.
  */
 function hasEntityId(entityId: unknown): boolean {
   if (Array.isArray(entityId)) return entityId.length > 0;
@@ -90,14 +96,12 @@ function hasEntityId(entityId: unknown): boolean {
 
 /**
  * Helper to check if a trigger ID value is valid (non-empty).
- * Handles both string and array formats, ensuring no empty strings.
+ * Handles one id or a list, ensuring no empty strings. A trigger without an id of its own is named
+ * by its position, a number.
  */
 function hasValidTriggerId(id: unknown): boolean {
-  if (Array.isArray(id)) {
-    return id.length > 0 && id.every((item) => typeof item === 'string' && item.trim() !== '');
-  }
-  if (typeof id === 'string') return id.trim() !== '';
-  return false;
+  if (Array.isArray(id)) return id.length > 0 && id.every((item) => hasValidTriggerId(item));
+  return typeof id === 'string' ? id.trim() !== '' : typeof id === 'number';
 }
 
 /**
@@ -111,7 +115,7 @@ export const TriggerNodeValidationSchema = z
     entity_id: z.unknown().optional(),
     to: z.unknown().optional(),
     from: z.unknown().optional(),
-    event_type: z.string().optional(),
+    event_type: z.union([z.string(), z.array(z.string())]).optional(),
     at: z.unknown().optional(),
     topic: z.string().optional(),
     webhook_id: z.string().optional(),
@@ -162,7 +166,7 @@ export const TriggerNodeValidationSchema = z
         break;
 
       case 'event':
-        if (!data.event_type || data.event_type.trim() === '') {
+        if (!hasEntityId(data.event_type)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message: 'Event type is required',

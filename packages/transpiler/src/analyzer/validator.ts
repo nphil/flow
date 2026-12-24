@@ -161,7 +161,7 @@ function validateSemantics(graph: FlowGraph): ValidationError[] {
     if (!connectedNodes.has(node.id) && node.type !== 'trigger') {
       errors.push({
         code: 'ORPHANED_NODE',
-        message: `Node "${node.id}" is not connected to any trigger`,
+        message: `The step "${node.data.alias || node.id}" is not connected to any trigger`,
         path: ['nodes', node.id],
       });
     }

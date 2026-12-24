@@ -1224,6 +1224,16 @@ export class YamlParser {
   }
 
   /**
+   * The lines a config draws, between the node ids its `_cafe_metadata` gives: what `parse` does,
+   * without placing the nodes. For reading a config back right after it was written.
+   */
+  readEdges(config: Record<string, unknown>, kind: FlowKind): FlowEdge[] {
+    const metadata = this.extractMetadata(config);
+    const nodeIds = metadata ? Object.keys(metadata.nodes) : [];
+    return this.parseStructure(config, kind, [], nodeIds, new PathRecorder(), metadata).edges;
+  }
+
+  /**
    * Parse a script's `sequence` into nodes and edges (native format). There are no triggers: the
    * first step is the start, and a script that opens with a `parallel` block starts with several
    * nodes that nothing leads to.

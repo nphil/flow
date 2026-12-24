@@ -1,5 +1,81 @@
+import type { FlowGraph } from '@flow/shared';
 import { describe, expect, it } from 'vitest';
 import { FlowTranspiler } from '../FlowTranspiler';
+
+/** Every line of the graph as `from [handle] -> to`, each step by its alias. */
+function linesOf(graph: FlowGraph | undefined): string[] {
+  const names = new Map(graph?.nodes.map((node) => [node.id, String(node.data.alias)]));
+  return (graph?.edges ?? [])
+    .map((edge) =>
+      [names.get(edge.source), edge.sourceHandle, '->', names.get(edge.target)]
+        .filter(Boolean)
+        .join(' ')
+    )
+    .sort();
+}
+
+describe('an if that only asks which trigger it was', () => {
+  const step = (alias: string) => ({ alias, action: `script.${alias.toLowerCase()}` });
+  const when = (id: string | string[], alias: string, then: string) => ({
+    alias,
+    if: [{ condition: 'trigger', id }],
+    then: [step(then)],
+  });
+  const linesFor = async (actions: unknown[], conditions: unknown[] = []): Promise<string[]> => {
+    const triggers = ['morning', 'evening'].map((id) => ({
+      trigger: 'event',
+      event_type: id,
+      id,
+      alias: `(${id})`,
+    }));
+    const config = { alias: 'Lamp', triggers, conditions, actions, mode: 'single' };
+    return linesOf((await new FlowTranspiler().fromYaml(JSON.stringify(config))).graph);
+  };
+
+  it('is followed by the next step, for the trigger it names and for the others', async () => {
+    expect(await linesFor([when('morning', 'Morning?', 'Mark'), step('Lamp')])).toEqual([
+      '(evening) -> Morning?',
+      '(morning) -> Morning?',
+      'Mark -> Lamp',
+      'Morning? false -> Lamp',
+      'Morning? true -> Mark',
+    ]);
+  });
+
+  it('is followed by the next step behind a condition of the automation too', async () => {
+    const dark = { alias: 'Dark?', condition: 'state', entity_id: 'sun.sun', state: 'below' };
+    expect(await linesFor([when('morning', 'Morning?', 'Mark'), step('Lamp')], [dark])).toEqual([
+      '(evening) -> Dark?',
+      '(morning) -> Dark?',
+      'Dark? true -> Morning?',
+      'Mark -> Lamp',
+      'Morning? false -> Lamp',
+      'Morning? true -> Mark',
+    ]);
+  });
+
+  it('leads to the next if when that one names the same trigger again', async () => {
+    const both = when(['morning', 'evening'], 'Either?', 'Lamp');
+    expect(await linesFor([when('morning', 'Morning?', 'Mark'), both])).toEqual([
+      '(evening) -> Morning?',
+      '(morning) -> Morning?',
+      'Either? true -> Lamp',
+      'Mark -> Either?',
+      'Morning? false -> Either?',
+      'Morning? true -> Mark',
+    ]);
+  });
+
+  it('gets only its own trigger when the list is one if per trigger', async () => {
+    const lamps = [when('morning', 'Morning?', 'On'), when('evening', 'Evening?', 'Off')];
+    expect(await linesFor(lamps)).toEqual([
+      '(evening) -> Evening?',
+      '(morning) -> Morning?',
+      'Evening? true -> Off',
+      'Morning? true -> On',
+    ]);
+  });
+});
 
 describe('If/Then/Else Parsing', () => {
   it('should correctly parse and transpile if/then/else with multiple conditions', async () => {

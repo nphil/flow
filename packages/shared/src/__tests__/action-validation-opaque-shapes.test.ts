@@ -40,6 +40,14 @@ describe('ActionNodeValidationSchema: stop and opaque-repeat actions', () => {
     expect(result.success).toBe(true);
   });
 
+  it.each([
+    ['a stop without a reason', { stop: null }],
+    ['a reply to a voice command', { set_conversation_response: 'Good night.' }],
+    ['a step Flow keeps as written', { verbatimStep: { scene: 'scene.movie_night' } }],
+  ])('accepts %s', (_, data) => {
+    expect(ActionNodeValidationSchema.safeParse(data).success).toBe(true);
+  });
+
   it('still requires a service or event when neither stop nor repeat is present', () => {
     const result = ActionNodeValidationSchema.safeParse({ alias: 'Do nothing in particular' });
     expect(result.success).toBe(false);

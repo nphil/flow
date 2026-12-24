@@ -1,0 +1,36 @@
+# Plain steps that a template switches on or off, also a stop that may not stop.
+id: fixture_steps_enabled_template
+alias: Fixture - steps switched by a template
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.front_door
+    to: "on"
+actions:
+  - alias: Set the level
+    enabled: "{{ 1 == 1 }}"
+    variables:
+      level: 40
+  - enabled: "{{ 1 == 1 }}"
+    delay: "00:00:05"
+  - enabled: "{{ 1 == 1 }}"
+    wait_template: "{{ is_state('binary_sensor.front_door', 'off') }}"
+  - alias: Light the hallway
+    enabled: "{{ 1 == 2 }}"
+    action: light.turn_on
+    target:
+      entity_id: light.hallway
+  - enabled: "{{ 1 == 1 }}"
+    event: door_opened
+  - enabled: "{{ 1 == 1 }}"
+    repeat:
+      for_each:
+        - light.a
+        - light.b
+      sequence:
+        - action: light.turn_off
+          target:
+            entity_id: "{{ repeat.item }}"
+  - enabled: "{{ 1 == 2 }}"
+    stop: Not this time
+  - action: script.goodbye
+mode: single

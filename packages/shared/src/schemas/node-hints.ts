@@ -27,6 +27,7 @@ export const ParallelBlockPropsSchema = z.object({
   alias: z.string().optional(),
   note: z.string().optional(),
   enabled: BlockEnabledSchema.optional(),
+  continueOnError: z.literal(true).optional(),
 });
 export type ParallelBlockProps = z.infer<typeof ParallelBlockPropsSchema>;
 
@@ -71,6 +72,8 @@ export const NodeHintsSchema = z.object({
   parallelPath: hint(z.array(ParallelBranchHintSchema)),
   /** On the first node of a block (`if`, `choose`, `repeat`): the block's own `enabled`. */
   blockEnabled: hint(BlockEnabledSchema),
+  /** On the same node: the block's `continue_on_error`. */
+  blockContinueOnError: hint(z.literal(true)),
   /** The alias / note of an `if` step or of a `choose` branch, carried by its first condition. */
   stepAlias: hint(z.string()),
   stepNote: hint(z.string()),

@@ -260,6 +260,19 @@ function makeDecision(branches: Json[], elseSteps: Json[], disabled: boolean): J
   return out;
 }
 
+/**
+ * What a block carries next to the parts its canonical form is made of (`continue_on_error`, a
+ * template for `enabled`, keys a later Home Assistant adds), so that losing one is never overlooked.
+ */
+function otherSettings(block: JsonObject, parts: readonly string[]): JsonObject {
+  const isDefault: Record<string, Json> = { enabled: true, continue_on_error: false };
+  const others = Object.entries(block).filter(
+    ([key, value]) =>
+      !parts.includes(key) && !Object.hasOwn(PROSE_KEYS, key) && isDefault[key] !== value
+  );
+  return Object.fromEntries(others.map(([key, value]) => [key, canonValue(value)]));
+}
+
 function canonDecision(step: JsonObject, ctx: Ctx): JsonObject {
   const branches: Json[] = [];
   let otherwise: Json[] = [];
@@ -289,8 +302,8 @@ function canonDecision(step: JsonObject, ctx: Ctx): JsonObject {
   if (ctx.strict) {
     const out: JsonObject = isChoose ? { __choose: branches } : { __if: branches };
     if (otherwise.length > 0) out.__otherwise = otherwise;
-    if (step.enabled === false) out.enabled = false;
-    return out;
+    const parts = isChoose ? ['choose', 'default'] : ['if', 'then', 'else'];
+    return { ...out, ...otherSettings(step, parts) };
   }
   return makeDecision(branches, otherwise, step.enabled === false);
 }
@@ -346,9 +359,7 @@ function canonRepeat(step: JsonObject, repeat: JsonObject, ctx: Ctx): JsonObject
   if (repeat.count !== undefined) out.count = repeat.count;
   if (repeat.for_each !== undefined) out.for_each = canonValue(repeat.for_each);
   out.sequence = canonSequence(firstList(repeat, 'sequence'), ctx);
-  const wrapped: JsonObject = { __repeat: out };
-  if (step.enabled === false) wrapped.enabled = false;
-  return wrapped;
+  return { __repeat: out, ...otherSettings(step, ['repeat']) };
 }
 
 /** A `parallel` branch is a `{sequence: [...]}`, a bare list, or a single step. */

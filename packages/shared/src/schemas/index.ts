@@ -126,6 +126,7 @@ export {
   ConditionNodeValidationSchema,
   DelayNodeValidationSchema,
   getNodeValidationSchema,
+  isStepWithoutService,
   type NodeValidationError,
   SetVariablesNodeValidationSchema,
   TriggerNodeValidationSchema,
